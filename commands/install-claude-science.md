@@ -36,14 +36,20 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 then `source ~/.bashrc`.
 
-## Step 3 — Check bubblewrap version
+## Step 3 — Check / install bubblewrap
 
-The sandbox requires bubblewrap (`bwrap`) **≥ 0.8.0**:
+The sandbox requires bubblewrap (`bwrap`) **≥ 0.8.0**. Before building anything from source, check what your distro's package manager offers — modern Ubuntu ships a new-enough build, so the source build is often unnecessary:
 ```bash
-bwrap --version
+apt-cache policy bubblewrap
 ```
-- **0.8.0 or higher** → skip to Step 5.
-- **Lower than 0.8.0** (or missing) → continue with Step 4. Ubuntu 22.04 and earlier ship 0.6.x via apt, so this is usually needed.
+- **Candidate ≥ 0.8.0** (Ubuntu 24.04 ships `0.9.0-1`) → no source build needed. Ask the user to install it (and `socat`, needed in Step 4b) with apt — interactive sudo:
+  ```bash
+  sudo apt install -y bubblewrap socat
+  ```
+  then verify with `bwrap --version` and **skip to Step 5**.
+- **Candidate older than 0.8.0, or bubblewrap not packaged** (Ubuntu 22.04 and earlier ship 0.6.x) → continue with Step 4 to build from source.
+
+You can confirm the currently-installed version any time with `bwrap --version`.
 
 ## Step 4 — Build bubblewrap 0.8.0 from source
 
@@ -165,7 +171,35 @@ This script is generated locally on the user's machine, not distributed as a rep
 
 **`socat is required for Linux sandbox networking`** — run `sudo apt install -y socat` (Step 4b). This is a separate dependency from bubblewrap and can surface even after bubblewrap is upgraded.
 
-**`operon url` gives a link but the browser says "connection refused"** — the daemon isn't running. Run `operon serve --no-browser --detached` first.
+**`operon url` gives a link but the browser says "connection refused" / times out** — first check the daemon is actually up (`operon status`); if it isn't, run `operon serve --no-browser --detached`. If the daemon **is** running and the browser still can't reach it, it's a WSL networking-mode problem, not a daemon problem:
+- WSL's default **NAT** mode forwards both `localhost` and `127.0.0.1` from Windows to the daemon and is the most reliable — prefer it.
+- If you previously switched to **mirrored** networking (e.g. to make a VPN work — see the auth entry below), Windows may reach the daemon over IPv4 (`127.0.0.1:8000`) while `localhost` resolves to IPv6 (`::1`) first and fails with `ERR_CONNECTION_REFUSED`. The account sign-in also appears to expect the `localhost` hostname, so opening the app on `127.0.0.1` can then break the login too (the session cookie is per-origin, and `127.0.0.1` ≠ `localhost`). The clean fix is to run on **NAT mode with the VPN off**: remove `%USERPROFILE%\.wslconfig` (or set `networkingMode=nat`), run `wsl --shutdown`, restart, and open the plain `localhost` link.
+
+**Auth errors: `No credentials available for Anthropic API` / `claudeAiFetch: … timed out` / `Token refresh failed`** — the daemon can't reach `claude.ai`. This is almost always broken WSL **internet egress**, most commonly because a **corporate VPN** (Cisco AnyConnect, GlobalProtect, Zscaler, …) has taken over routing and starved WSL2's network. The tell is that it surfaces as an *auth* error rather than an obvious network error. Confirm from inside WSL:
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" --max-time 8 https://www.google.com/
+```
+If that prints `000` (timeout), egress is the problem — fix it before touching anything auth-related.
+
+**Reliable fix:** run WSL on its **default NAT** networking (no `%USERPROFILE%\.wslconfig`, or `networkingMode=nat`) with the **VPN disconnected**. Claude Science needs ordinary internet, not your VPN, and the two are independent — disconnect the VPN while you use Claude Science and reconnect it for whatever else needs it. On NAT + VPN-off, both egress and `localhost` just work.
+
+**Only if you can't drop the VPN:** some setups restore egress by switching WSL to *mirrored* networking — create `%USERPROFILE%\.wslconfig` with:
+```ini
+[wsl2]
+networkingMode=mirrored
+dnsTunneling=true
+```
+then `wsl --shutdown` and restart. Treat this as a last resort, not the default path: on at least one machine (Windows 11 + a Cisco security stack) mirrored mode proved unstable across reboots and changed `localhost` behaviour (see the connection-refused entry above). Verify it actually holds before relying on it, and revert to NAT if it doesn't.
+
+**"You're not signed in to Claude Science" / "This browser's login is no longer valid" loop** — if relaunching and re-opening `operon url` keeps bouncing back to this screen, your stored Claude-account token has expired and can't refresh (the log shows `refresh failed — treating as logged-out` or `stored credentials were rejected`). Re-issuing the local login link does **not** re-authenticate your account. Reset the stored token so the UI offers a fresh sign-in:
+```bash
+operon stop
+mv ~/.claude-science/.oauth-tokens ~/.claude-science/.oauth-tokens.bak
+operon serve --no-browser --detached
+```
+Then open a fresh `operon url` and complete **Sign in with Claude** again. Fix any egress problem first (see the auth entry above), or the new sign-in will fail the same way.
+
+**The daemon is gone after a reboot** — expected. A Windows reboot (or `wsl --shutdown`) stops WSL and the daemon with it; it does not auto-start. Bring it back with `operon serve --no-browser --detached` (or the one-click launcher above).
 
 **`which operon` returns nothing after install** — `~/.local/bin` isn't on PATH. Add the export line from Step 2 and reload the shell.
 
